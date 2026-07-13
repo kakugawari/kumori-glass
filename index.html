@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1a2530">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>くもりガラス</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { width:100%; height:100%; overflow:hidden; background:#0d141a;
+    font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif; }
+  #stage { position:fixed; inset:0; touch-action:none; }
+  canvas#c { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #hint { position:fixed; left:0; right:0; top:44%; text-align:center; color:#eef4f8; font-size:16px;
+    letter-spacing:.35em; text-indent:.35em; text-shadow:0 1px 10px rgba(0,20,30,.7);
+    pointer-events:none; transition:opacity 1.2s ease; opacity:0; }
+  #hint.show { opacity:.9; }
+  #bar { position:fixed; left:0; right:0; bottom:0; z-index:5;
+    padding:12px 12px calc(12px + env(safe-area-inset-bottom));
+    display:flex; align-items:center; gap:8px;
+    background:linear-gradient(to top, rgba(10,18,24,.5), rgba(10,18,24,0));
+    transform:translateY(120%); transition:transform .5s cubic-bezier(.2,.8,.2,1); }
+  #bar.show { transform:translateY(0); }
+  .seg { display:flex; align-items:center; gap:7px; color:#dbe8f0; font-size:12px; letter-spacing:.1em; white-space:nowrap; }
+  .seg label { opacity:.8; }
+  input[type=range]{ -webkit-appearance:none; appearance:none; width:70px; height:22px; background:transparent; }
+  input[type=range]::-webkit-slider-runnable-track{ height:3px; border-radius:3px; background:rgba(220,235,245,.3); }
+  input[type=range]::-moz-range-track{ height:3px; border-radius:3px; background:rgba(220,235,245,.3); }
+  input[type=range]::-webkit-slider-thumb{ -webkit-appearance:none; appearance:none; width:16px; height:16px; margin-top:-6.5px; border-radius:50%; background:#dff0fb; box-shadow:0 1px 4px rgba(0,0,0,.5); }
+  input[type=range]::-moz-range-thumb{ width:16px; height:16px; border:none; border-radius:50%; background:#dff0fb; box-shadow:0 1px 4px rgba(0,0,0,.5); }
+  .btn { flex:0 0 auto; height:38px; min-width:36px; padding:0 11px; border:none; border-radius:19px;
+    background:rgba(220,235,245,.13); color:#dbe8f0; font-family:inherit; font-size:13px; letter-spacing:.06em;
+    cursor:pointer; backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); transition:background .2s, transform .1s;
+    user-select:none; -webkit-user-select:none; }
+  .btn:active { transform:scale(.94); background:rgba(220,235,245,.26); }
+  .btn.on { background:rgba(140,220,180,.32); color:#eafff2; box-shadow:inset 0 0 0 1px rgba(185,240,208,.55); }
+  .spacer { flex:1 1 auto; }
+  #file { display:none; }
+  #gate { position:fixed; inset:0; z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:24px; cursor:pointer; background:radial-gradient(120% 90% at 50% 30%, rgba(50,70,85,.15), rgba(8,14,20,.8)); transition:opacity .8s ease; }
+  #gate h1 { color:#eef4f8; font-size:24px; font-weight:400; letter-spacing:.5em; text-indent:.5em; text-shadow:0 2px 18px rgba(0,30,45,.7); }
+  #gate p { color:#c4d6e2; font-size:13px; letter-spacing:.3em; text-indent:.3em; opacity:.8; }
+  #gate .ring { width:64px; height:64px; border-radius:50%; border:1px solid rgba(220,238,248,.5); display:flex; align-items:center; justify-content:center; color:#eaf4fb; font-size:20px; animation:pulse 2.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100%{ transform:scale(1); opacity:.6 } 50%{ transform:scale(1.08); opacity:1 } }
+  @media (prefers-reduced-motion: reduce){ #gate .ring{ animation:none } }
+  #nogl { position:fixed; inset:0; z-index:30; display:none; align-items:center; justify-content:center;
+    color:#dbe8f0; font-size:14px; letter-spacing:.2em; text-align:center; padding:0 30px; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="hint">なぞって拭く・長押しで曇る</div>
+<div id="bar">
+  <div class="seg"><label>戻り</label><input id="rate" type="range" min="0" max="100" value="30"></div>
+  <div class="spacer"></div>
+  <button class="btn" id="mode">💧 結露</button>
+  <button class="btn" id="sound">🔇 音</button>
+  <button class="btn" id="next">🌿 緑の山</button>
+</div>
+<div id="gate"><h1>くもりガラス</h1><div class="ring">◐</div><p>ふれて 拭く</p></div>
+<div id="nogl">この端末では WebGL2 が利用できません</div>
+
+<script>
+"use strict";
+(() => {
+  const clamp=(v,a,b)=>v<a?a:(v>b?b:v), rnd=(a,b)=>a+Math.random()*(b-a);
+  const canvas=document.getElementById('c');
+  const gl=canvas.getContext('webgl2',{antialias:false,alpha:false,powerPreference:'high-performance'});
+  if(!gl){ document.getElementById('nogl').style.display='flex'; document.getElementById('gate').style.display='none'; return; }
+
+  const VS=`#version 300 es
+  void main(){ vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position=vec4(p*2.0-1.0,0.,1.); }`;
+
+  const NOISE=`
+  float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+  float vnoise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+    float a=hash(i),b=hash(i+vec2(1,0)),c=hash(i+vec2(0,1)),d=hash(i+vec2(1,1));
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y); }
+  float fbm(vec2 p){ float v=0.,a=.5; for(int i=0;i<5;i++){ v+=a*vnoise(p); p=p*2.03+vec2(17.3,9.1); a*=.5; } return v; }
+  `;
+
+  // ================= 景色パス =================
+  const SCENE_FS=`#version 300 es
+  precision highp float;
+  uniform vec2 uRes; uniform float uTime; uniform int uA; uniform int uB; uniform float uFade;
+  out vec4 fragColor;
+  ${NOISE}
+
+  float ridgeH(float x,float scale,float seed,float base,float amp){ return base+amp*hash(vec2(floor(x*scale)+seed,3.7)); }
+  vec3 bokeh(vec2 st,float scale,float t,float seed,float asp){
+    vec2 g=vec2(st.x*asp,st.y)*scale; vec2 id=floor(g); vec2 f=fract(g)-.5; vec3 col=vec3(0.);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ vec2 o=vec2(float(x),float(y)); vec2 idd=id+o;
+      float h=hash(idd+seed); if(h<.45) continue;
+      vec2 pos=o+vec2(hash(idd+1.7),hash(idd+3.1))-.5-f; float r=.14+.26*hash(idd+5.3);
+      float tw=.55+.45*sin(t*(.4+h*1.2)+h*20.); float glow=exp(-dot(pos,pos)/(r*r))*tw;
+      vec3 c=mix(vec3(1.,.72,.38),vec3(1.,.46,.40),hash(idd+7.7));
+      c=mix(c,vec3(.55,.78,1.),step(.86,hash(idd+9.2))); col+=c*glow*.55; }
+    return col;
+  }
+
+  // ---- 0: 緑の山 ----
+  vec3 sceneGreen(vec2 st,float t,float asp){
+    vec3 sky=mix(vec3(.86,.90,.74),vec3(.42,.62,.66),pow(st.y,1.2));
+    vec2 sun=vec2(.68,.80); vec2 d=(st-sun)*vec2(asp,1.);
+    sky+=vec3(1.,.98,.85)*exp(-dot(d,d)*7.)*.45;
+    float mist=fbm(vec2(st.x*asp*1.6+t*.02,st.y*3.5))*.15;
+    vec3 col=sky;
+    for(int i=0;i<5;i++){ float fi=float(i);
+      float base=.70-.115*fi; float amp=.085-.010*fi; float freq=2.0+fi*1.7;
+      float y=base+amp*(fbm(vec2(st.x*freq+fi*11.3,fi*2.1))*2.-1.)+.02*sin(st.x*freq*3.+fi*5.);
+      if(st.y<y){
+        float depth=y-st.y;
+        float forest=fbm(vec2(st.x*asp*24.,st.y*24.)+fi*5.);
+        vec3 near=mix(vec3(.08,.24,.11),vec3(.22,.44,.19),forest);
+        float aer=clamp(.58-fi*.12,0.,1.);
+        vec3 c=mix(near,sky,aer);
+        float rim=smoothstep(.013,0.,depth); c+=vec3(1.,1.,.82)*rim*.16*(1.-aer);
+        col=c;
+      }
+    }
+    col=mix(col,vec3(.78,.86,.72),smoothstep(.10,0.,st.y)*.7);
+    col+=mist*vec3(.6,.7,.55)*smoothstep(.55,.2,st.y);
+    return col;
+  }
+  // ---- 1: 夕焼け（赤）----
+  vec3 sceneSunset(vec2 st,float t,float asp){
+    vec3 sky=mix(vec3(1.,.56,.22),vec3(.44,.10,.26),pow(st.y,.8));
+    vec2 sun=vec2(.5,.30); vec2 d=(st-sun)*vec2(asp,1.); float sd=length(d);
+    sky+=vec3(1.,.82,.48)*exp(-sd*sd*4.)*.6;
+    vec3 col=sky;
+    col=mix(col,vec3(1.,.80,.46),smoothstep(.145,.135,sd));
+    float cl=fbm(vec2(st.x*asp*2.4+t*.02,st.y*4.));
+    col=mix(col,vec3(.85,.35,.30),smoothstep(.55,.85,cl)*smoothstep(.35,.7,st.y)*.5);
+    float horizon=.33;
+    if(st.y<horizon){
+      vec3 sea=mix(vec3(.28,.05,.13),vec3(.95,.45,.25),st.y/horizon);
+      float path=exp(-pow((st.x-.5)*asp*2.6,2.));
+      float rip=vnoise(vec2(st.x*asp*44.,st.y*90.-t*1.3));
+      sea+=vec3(1.,.68,.38)*path*(.3+.5*rip);
+      col=sea;
+      float hs=ridgeH(st.x,10.,4.,.02,.05)+horizon;
+      if(st.y>horizon-0.002 && st.y<hs) col=mix(col,vec3(.16,.04,.10),.85);
+    }
+    return col;
+  }
+  // ---- 2: 黄金の花畑（黄）----
+  vec3 sceneField(vec2 st,float t,float asp){
+    vec3 sky=mix(vec3(1.,.94,.66),vec3(.70,.82,.52),pow(st.y,1.05));
+    vec2 sun=vec2(.30,.82); vec2 d=(st-sun)*vec2(asp,1.);
+    sky+=vec3(1.,.97,.80)*exp(-dot(d,d)*8.)*.7;
+    float cl=fbm(vec2(st.x*asp*2.+t*.015,st.y*4.5));
+    sky=mix(sky,vec3(1.,.99,.9),smoothstep(.55,.9,cl)*smoothstep(.35,.65,st.y)*.5);
+    float horizon=.44; vec3 col=sky;
+    if(st.y<horizon){
+      float depth=(horizon-st.y); float persp=1.0/(depth+.06);
+      vec2 fp=vec2(st.x*asp*persp*2.2+ sin(depth*20.+t*.3)*.05, depth*persp*1.6+t*.04);
+      float flower=fbm(fp);
+      vec3 fieldC=mix(vec3(.80,.66,.05),vec3(1.,.90,.28),flower);
+      float green=smoothstep(.62,.8,fbm(fp*1.4+9.));
+      fieldC=mix(fieldC,vec3(.34,.44,.10),green*.5);
+      fieldC+=vec3(1.,.95,.6)*pow(flower,6.)*.5;                 // 花のきらめき
+      fieldC=mix(sky,fieldC,smoothstep(0.,.14,depth));
+      col=fieldC;
+    }
+    return col;
+  }
+  // ---- 3: 夜の街（青）----
+  float rainFar(vec2 st,float t){ vec2 p=vec2(st.x*46.,st.y*3.2+t*1.7); float id=floor(p.x); float ph=hash(vec2(id,2.2));
+    float ln=smoothstep(.42,.5,fract(p.x))*smoothstep(.58,.5,fract(p.x)); float dy=fract(p.y+ph*7.);
+    float dash=smoothstep(.0,.35,dy)*smoothstep(1.,.55,dy); return ln*dash*step(.55,hash(vec2(id,5.)))*.5; }
+  vec3 sceneCity(vec2 st,float t,float asp){
+    vec3 col=mix(vec3(.02,.05,.13),vec3(.05,.15,.34),pow(st.y,1.25));
+    float s=hash(floor(vec2(st.x*asp,st.y)*150.));
+    col+=vec3(.8,.9,1.)*step(.995,s)*(.4+.4*sin(t*3.+s*40.))*smoothstep(.5,.9,st.y);
+    col+=bokeh(st,5.5,t,0.,asp)*vec3(1.05,.9,.7);
+    col+=bokeh(st,10.,t*1.2,4.,asp)*.5;
+    float h=ridgeH(st.x,14.,0.,.05,.17);
+    if(st.y<h){ col=vec3(.01,.03,.07);
+      float win=step(.78,hash(floor(vec2(st.x*asp*100.,st.y*62.))));
+      float flick=.7+.3*sin(t*.7+hash(floor(vec2(st.x*asp*100.,st.y*62.)))*30.);
+      col+=vec3(1.,.72,.42)*win*.5*flick*step(.012,h-st.y); }
+    col+=vec3(.6,.8,1.)*rainFar(st,t)*.4;
+    return col;
+  }
+  // ---- 4: 雪山頂（雲海の上）----
+  vec3 sceneSummit(vec2 st,float t,float asp){
+    vec3 sky=mix(vec3(.20,.42,.74),vec3(.74,.86,.96),pow(st.y,.55));   // 上=濃い青,下=淡い空
+    vec2 sun=vec2(.76,.88); vec2 d=(st-sun)*vec2(asp,1.);
+    sky+=vec3(1.,.98,.9)*exp(-dot(d,d)*10.)*.9; sky+=vec3(1.,.95,.82)*exp(-dot(d,d)*1.6)*.15;
+    float sea=.44;   // 雲海の高さ
+    // 突き出た雪の峰（低く大きくなだらか）
+    for(int i=0;i<2;i++){ float fi=float(i);
+      float cx=.34+.34*fi; float pw=.40-.06*fi; float ph=.16-.03*fi; float top=sea+ph;
+      float xrel=abs(st.x-cx)/pw; float peakY=top-xrel*xrel*ph;   // 二次で裾が広くなだらか
+      if(st.y<peakY && st.y>sea-0.06 && xrel<1.0){
+        float lit=smoothstep(-.3,.6,(st.x-cx)/pw);          // 右が陽に当たる
+        vec3 c=mix(vec3(.60,.68,.82),vec3(.98,.99,1.),lit); // 影=青,陽=白
+        float rock=smoothstep(.60,.82,fbm(vec2(st.x*asp*24.,st.y*24.)+fi));
+        c=mix(c,vec3(.46,.44,.48),rock*.25*(1.-lit));       // わずかな岩肌
+        c=mix(c,sky,.12+.06*fi);                            // 大気遠近
+        sky=c;
+      }
+    }
+    // 雲海
+    if(st.y<sea){ float depth=sea-st.y;
+      float cl=fbm(vec2(st.x*asp*2.4+t*.02,depth*6.0)); float cl2=fbm(vec2(st.x*asp*6.0+3.,depth*11.0+t*.05));
+      float billow=cl*.7+cl2*.3;
+      vec3 cloud=mix(vec3(.60,.68,.82),vec3(1.,1.,1.),smoothstep(.28,.7,billow));
+      cloud=mix(cloud,vec3(1.,.97,.9),smoothstep(.0,.16,depth)*exp(-pow((st.x-.72)*asp,2.))*.5); // 陽側が暖色
+      cloud=mix(sky,cloud,smoothstep(.0,.03,depth));
+      sky=cloud;
+    }
+    return sky;
+  }
+  vec3 pick(int id,vec2 st,float t,float asp){
+    if(id==0) return sceneGreen(st,t,asp);
+    if(id==1) return sceneSunset(st,t,asp);
+    if(id==2) return sceneField(st,t,asp);
+    if(id==3) return sceneCity(st,t,asp);
+    return sceneSummit(st,t,asp);
+  }
+  void main(){
+    vec2 st=gl_FragCoord.xy/uRes; float asp=uRes.x/uRes.y;
+    vec3 col=pick(uA,st,uTime,asp);
+    if(uFade>0.001) col=mix(col,pick(uB,st,uTime,asp),clamp(uFade,0.,1.));
+    col=pow(col,vec3(.92));
+    fragColor=vec4(col,1.);
+  }`;
+
+  // ================= ガラスパス =================
+  const GLASS_FS=`#version 300 es
+  precision highp float;
+  uniform vec2 uRes; uniform float uTime;
+  uniform sampler2D uScene; uniform sampler2D uFog;
+  uniform vec4 uDrops[64]; uniform int uDropCount; uniform float uMode; uniform vec2 uFogTexel;
+  out vec4 fragColor;
+  ${NOISE}
+
+  vec4 beads(vec2 suv,float asp,float scale,float seed){
+    vec2 g=vec2(suv.x*asp,suv.y)*scale; vec2 id=floor(g); vec2 f=fract(g); vec4 acc=vec4(0.);
+    for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){ vec2 o=vec2(float(x),float(y)); vec2 idd=id+o;
+      float h=hash(idd+seed); if(h<.35) continue;
+      vec2 pos=o+vec2(.5)+(vec2(hash(idd+1.3),hash(idd+2.6))-.5)*.7; float r=.10+.22*hash(idd+4.4);
+      vec2 p=(f-pos)/r; float d2=dot(p,p); if(d2>1.) continue;
+      float m=smoothstep(1.,.7,d2); float dome=sqrt(1.-d2);
+      acc.xy+=p*dome*m; acc.z=max(acc.z,m);
+      acc.w=max(acc.w,exp(-dot(p-vec2(-.4,.45),p-vec2(-.4,.45))*6.)*m); }
+    return acc;
+  }
+  vec2 readFog(vec2 uv){ vec2 t=uFogTexel*1.1; vec2 s=vec2(0.);
+    s+=texture(uFog,uv).rg*1.5;
+    s+=texture(uFog,uv+vec2(t.x,0.)).rg; s+=texture(uFog,uv-vec2(t.x,0.)).rg;
+    s+=texture(uFog,uv+vec2(0.,t.y)).rg; s+=texture(uFog,uv-vec2(0.,t.y)).rg;
+    s+=texture(uFog,uv+t).rg; s+=texture(uFog,uv-t).rg;
+    s+=texture(uFog,uv+vec2(t.x,-t.y)).rg; s+=texture(uFog,uv-vec2(t.x,-t.y)).rg;
+    return s/9.5; }
+  void main(){
+    vec2 suv=gl_FragCoord.xy/uRes; float asp=uRes.x/uRes.y;
+    vec2 fuv=vec2(suv.x,1.-suv.y); vec2 fw=readFog(fuv); float f=fw.r; float wet=fw.g;
+    float gr=fbm(vec2(suv.x*asp,suv.y)*140.); float f2=clamp(f*(.88+.24*gr),0.,1.);
+
+    // 大粒（のぞく主役）
+    vec2 dropN=vec2(0.); float dropM=0.,dropHi=0.,dropRim=0.;
+    for(int i=0;i<64;i++){ if(i>=uDropCount) break; vec4 D=uDrops[i];
+      vec2 p=(gl_FragCoord.xy-D.xy)/vec2(D.z,D.z*(1.+D.w)); float d2=dot(p,p); if(d2>1.25) continue;
+      float m=smoothstep(1.,.84,d2); float dome=sqrt(max(0.,1.-min(d2,1.)));
+      dropN+=p*dome*m; dropM=max(dropM,m);
+      dropRim=max(dropRim,smoothstep(.55,1.,d2)*smoothstep(1.2,.96,d2));
+      dropHi=max(dropHi,exp(-dot(p-vec2(-.38,.5),p-vec2(-.38,.5))*5.)*m); }
+
+    // 微細ビーズ
+    float bvis=smoothstep(.18,.55,f)*(1.0-uMode);
+    vec4 b1=beads(suv,asp,90.,0.)*bvis; vec4 b2=beads(suv,asp,190.,7.)*bvis*.8;
+    vec2 beadN=b1.xy*.9+b2.xy*.6; float beadM=max(b1.z,b2.z*.85)*bvis; float beadHi=max(b1.w,b2.w*.7)*bvis;
+
+    // ぼかし量（曇り→強、滴内→クリア）
+    float lod=smoothstep(.04,.9,f2)*5.2; lod*=(1.-dropM*.985); lod*=(1.-beadM*.75);
+
+    // 屈折（滴＝強い虫めがね、色収差つき）
+    vec2 refr=dropN*vec2(-.34,-.40)+beadN*vec2(-.012,-.016);
+    vec2 base=suv;
+    vec2 disp=dropN*(-.010);   // RGBずらし
+    vec3 col;
+    col.r=textureLod(uScene,clamp(base+refr+disp,vec2(.001),vec2(.999)),lod).r;
+    col.g=textureLod(uScene,clamp(base+refr,      vec2(.001),vec2(.999)),lod).g;
+    col.b=textureLod(uScene,clamp(base+refr-disp,vec2(.001),vec2(.999)),lod).b;
+
+    // 曇りの白もや（結露=薄い / 白曇り=白くムラのある膜＋霜のきらめき）
+    float baseHaze=f2*(1.-dropM*.9)*(1.-beadM*.4);
+    // 結露モード
+    col=mix(col,vec3(.90,.936,.965),baseHaze*.44*(1.-uMode));
+    col=mix(col,vec3(.97,.985,1.),pow(baseHaze,3.)*.24*(1.-uMode));
+    // 白曇りモード
+    float fpat=fbm(vec2(suv.x*asp*3.0,suv.y*3.0)+7.0)*0.6+fbm(vec2(suv.x*asp*8.0,suv.y*8.0))*0.4;
+    float fw2=clamp(f2*(0.68+0.6*fpat),0.,1.)*(1.-dropM*0.85);
+    col=mix(col,vec3(.945,.958,.976),fw2*uMode*0.93);
+    col=mix(col,vec3(.99,.995,1.0),pow(fw2,2.0)*uMode*0.4);
+    float cry=fbm(vec2(suv.x*asp,suv.y)*260.0);
+    col+=vec3(.92,.96,1.0)*smoothstep(.74,.92,cry)*f2*uMode*0.10;
+
+    // 滴の陰影・光沢
+    col*=1.-dropRim*.30; col+=vec3(1.,.99,.95)*dropHi*.55;
+    col+=vec3(1.)*pow(max(dropN.y,0.),3.)*dropM*.12;
+    col+=vec3(1.,.99,.96)*beadHi*.36; col*=1.-beadM*.09;
+
+    // 拭き跡の濡れ縁
+    vec2 px=vec2(1.5)/uRes;
+    float fdx=texture(uFog,fuv+vec2(px.x,0.)).r-texture(uFog,fuv-vec2(px.x,0.)).r;
+    float fdy=texture(uFog,fuv+vec2(0.,px.y)).r-texture(uFog,fuv-vec2(0.,px.y)).r;
+    float rim=clamp(length(vec2(fdx,fdy))*2.2,0.,1.)*smoothstep(.9,.35,f);
+    col+=vec3(.85,.92,1.)*rim*.10; col+=vec3(.85,.92,1.)*max(-fdy,0.)*smoothstep(.9,.3,f)*.18;
+
+    // 拭いた直後の濡れフィルム（結露では強め、白曇りでは控えめ＝スッと透明）
+    if(wet>0.003){
+      float wm=1.0-uMode*0.7;
+      float s1=fbm(vec2(suv.x*asp*7.0,  suv.y*130.0));
+      float s2=fbm(vec2(suv.x*asp*20.0+4., suv.y*46.0));
+      float smear=s1*0.6+s2*0.4;
+      col*=1.0-wet*0.05*wm;
+      col+=vec3(.88,.94,1.0)*pow(smear,2.0)*wet*0.11*wm;
+      float wx=(fbm(vec2(suv.y*90.0,suv.x*asp*8.0))-.5);
+      col=mix(col, textureLod(uScene,clamp(suv+vec2(wx*0.004*wet*wm,0.),vec2(.001),vec2(.999)),lod).rgb, wet*0.25*(1.-dropM)*wm);
+      col+=vec3(1.0)*wet*0.015*wm;
+    }
+
+    float sheen=pow(1.-abs(suv.x-.32),6.)*.05+pow(clamp(1.-suv.y*1.4,0.,1.),3.)*.03;
+    col+=vec3(.9,.95,1.)*sheen*(.4+.6*f2);
+    vec2 vc=(suv-.5)*vec2(asp,1.); col*=1.-dot(vc,vc)*.42;
+    col=pow(col,vec3(1./1.06));
+    fragColor=vec4(col,1.);
+  }`;
+
+  function compile(type,src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){ console.error(gl.getShaderInfoLog(s)); throw new Error('shader'); } return s; }
+  function program(fs){ const p=gl.createProgram(); gl.attachShader(p,compile(gl.VERTEX_SHADER,VS)); gl.attachShader(p,compile(gl.FRAGMENT_SHADER,fs));
+    gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)){ console.error(gl.getProgramInfoLog(p)); throw new Error('link'); } return p; }
+  let progScene,progGlass;
+  try { progScene=program(SCENE_FS); progGlass=program(GLASS_FS); }
+  catch(e){ document.getElementById('nogl').style.display='flex'; document.getElementById('gate').style.display='none'; return; }
+  gl.bindVertexArray(gl.createVertexArray());
+  const U=(p,n)=>gl.getUniformLocation(p,n);
+  const uS={res:U(progScene,'uRes'),time:U(progScene,'uTime'),a:U(progScene,'uA'),b:U(progScene,'uB'),fade:U(progScene,'uFade')};
+  const uG={res:U(progGlass,'uRes'),time:U(progGlass,'uTime'),scene:U(progGlass,'uScene'),fog:U(progGlass,'uFog'),
+            drops:U(progGlass,'uDrops'),count:U(progGlass,'uDropCount'),mode:U(progGlass,'uMode'),ftex:U(progGlass,'uFogTexel')};
+
+  // ================= 状態 =================
+  let W=0,H=0,DPR=1,gw=0,gh=0; const CELL=6;
+  let fog,wet,edge,fogBytes, fogTex=null,sceneTex=null,sceneFbo=null,sw=0,sh=0;
+
+  function resize(){
+    DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight;
+    canvas.width=Math.round(W*DPR); canvas.height=Math.round(H*DPR);
+    gw=Math.ceil(W/CELL); gh=Math.ceil(H/CELL);
+    fog=new Float32Array(gw*gh).fill(1); wet=new Float32Array(gw*gh); edge=new Float32Array(gw*gh); fogBytes=new Uint8Array(gw*gh*2);
+    for(let y=0;y<gh;y++)for(let x=0;x<gw;x++){ const ex=Math.min(x,gw-1-x)/gw,ey=Math.min(y,gh-1-y)/gh; edge[y*gw+x]=clamp(1-Math.min(ex,ey)*3,0,1)*.6+.4; }
+    if(fogTex) gl.deleteTexture(fogTex); fogTex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,fogTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT,1); gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,gw,gh,0,gl.RG,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    sw=Math.max(2,Math.round(canvas.width*.5)); sh=Math.max(2,Math.round(canvas.height*.5));
+    if(sceneTex) gl.deleteTexture(sceneTex); if(sceneFbo) gl.deleteFramebuffer(sceneFbo);
+    sceneTex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,sceneTex);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,sw,sh,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    sceneFbo=gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER,sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,sceneTex,0); gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  }
+
+  // 景色
+  const NSCENE=5; let scene=0,nextScene=-1,fade=0;
+  const SCENE_NAMES=['🌿 緑の山','🌅 夕焼け','🌼 花畑','🌃 夜の街','🏔 雪山頂'];
+  const nextBtn=document.getElementById('next');
+  function labelScene(i){ nextBtn.textContent=SCENE_NAMES[i]; }
+  nextBtn.addEventListener('click',()=>{ if(nextScene<0){ nextScene=(scene+1)%NSCENE; fade=0; labelScene(nextScene); } });
+
+  // 表示モード（0=結露 / 1=白曇り）
+  let mode=0;
+  const modeBtn=document.getElementById('mode');
+  modeBtn.addEventListener('click',()=>{ mode=mode?0:1; modeBtn.textContent=mode?'❄ 白曇り':'💧 結露'; modeBtn.classList.toggle('on',mode===1);
+    if(mode===1) runDrops.length=0; });
+
+  // ================= 水滴（のぞく主役・垂れ控えめ）=================
+  const runDrops=[]; const MAXD=64; const dropArr=new Float32Array(MAXD*4);
+  function addDrop(x,y,r,forceRun){
+    if(runDrops.length>=56) runDrops.shift();
+    const run = forceRun || Math.random()<0.18;         // ほとんどは留まる
+    runDrops.push({x,y,r,vx:0,vy:0,wait:run?rnd(.15,1.2):1e9,stretch:0,run});
+  }
+
+  // ================= 拭く =================
+  let wiping=false,px=0,py=0,downX=0,downY=0,moved=0; const BRUSH=27;
+  function clearAt(x,y,s,rad){ rad=rad||BRUSH; const cx=x/CELL,cy=y/CELL,r=rad/CELL,r2=r*r;
+    const x0=Math.max(0,(cx-r)|0),x1=Math.min(gw-1,Math.ceil(cx+r)),y0=Math.max(0,(cy-r)|0),y1=Math.min(gh-1,Math.ceil(cy+r));
+    for(let gy=y0;gy<=y1;gy++)for(let gx=x0;gx<=x1;gx++){ const dx=gx-cx,dy=gy-cy,d2=dx*dx+dy*dy; if(d2>r2)continue;
+      const i=gy*gw+gx; const fall=1-d2/r2; fog[i]=Math.max(0.02,fog[i]-fall*s); wet[i]=Math.max(wet[i],fall); } }
+  function wipeLine(x0,y0,x1,y1){ const d=Math.hypot(x1-x0,y1-y0),st=Math.max(1,(d/6)|0);
+    for(let s=0;s<=st;s++){ const u=s/st; clearAt(x0+(x1-x0)*u,y0+(y1-y0)*u,0.95); }
+    for(let k=runDrops.length-1;k>=0;k--){ const dp=runDrops[k]; if(Math.hypot(dp.x-x1,dp.y-y1)<BRUSH*0.7) runDrops.splice(k,1); }
+    if(mode===0){
+      if(Math.random()<0.10) addDrop(x1+rnd(-12,12),y1+rnd(2,12),rnd(3,6),false);        // まれに垂れる粒
+      if(Math.random()<0.40) addDrop(x1+rnd(-9,9),y1+rnd(-5,9),rnd(1.8,3.4),false);       // 拭き跡の縁に残る小粒
+    }
+    drive(Math.min(1,d/10)); }
+  function pos(e){ const t=e.touches?e.touches[0]:e; return {x:t.clientX,y:t.clientY}; }
+  const stage=document.getElementById('stage');
+  stage.addEventListener('pointerdown',e=>{ started(); const p=pos(e); px=p.x;py=p.y; downX=p.x;downY=p.y; moved=0; wiping=true; hideHint();
+    clearTimeout(holdTimer); holdTimer=setTimeout(()=>{ if(moved<12){ breathHold=true; wiping=false; breathX=px; breathY=py; if(soundOn)exhale(); } },340); });
+  stage.addEventListener('pointermove',e=>{ const p=pos(e);
+    if(breathHold){ e.preventDefault(); breathX=p.x; breathY=p.y; px=p.x;py=p.y; return; }
+    if(!wiping)return; e.preventDefault(); moved+=Math.hypot(p.x-px,p.y-py); if(moved>12) clearTimeout(holdTimer); wipeLine(px,py,p.x,p.y); px=p.x;py=p.y; },{passive:false});
+  function endTap(){ clearTimeout(holdTimer);
+    if(breathHold){ breathHold=false; }
+    else if(wiping && moved<10){ clearAt(downX,downY,0.95); if(mode===0){ for(let k=0;k<4;k++) addDrop(downX+rnd(-22,22),downY+rnd(-18,18),rnd(4,7),false); } }
+    wiping=false; drive(0); }
+  window.addEventListener('pointerup',endTap); window.addEventListener('pointercancel',()=>{ clearTimeout(holdTimer); breathHold=false; wiping=false; drive(0); });
+
+  // 息
+  let breathHold=false, breathX=0, breathY=0, holdTimer=null, lastExhale=0;
+
+  // 音（環境音ベース：雨＋濡れ擦り＋ぽたり）
+  let actx=null,dragGain=null,dragLp=null,rainGain=null,rainLp=null,rainLfo=null,soundOn=false,lastDrip=0;
+  function initAudio(){ if(actx)return; actx=new (window.AudioContext||window.webkitAudioContext)();
+    const mk=()=>{ const b=actx.createBuffer(1,actx.sampleRate*2,actx.sampleRate); const d=b.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1; return b; };
+    // 雨（ガラス越しにこもった雨音・ゆっくり強弱）
+    const rs=actx.createBufferSource(); rs.buffer=mk(); rs.loop=true;
+    rainLp=actx.createBiquadFilter(); rainLp.type='lowpass'; rainLp.frequency.value=1100; rainLp.Q.value=.3;
+    rainGain=actx.createGain(); rainGain.gain.value=0;
+    rs.connect(rainLp).connect(rainGain).connect(actx.destination); rs.start();
+    rainLfo=actx.createOscillator(); rainLfo.frequency.value=.08; const lg=actx.createGain(); lg.gain.value=180;
+    rainLfo.connect(lg).connect(rainLp.frequency); rainLfo.start();
+    // 濡れた指の擦り（低くこもった音・キュッとしない）
+    const ws=actx.createBufferSource(); ws.buffer=mk(); ws.loop=true;
+    dragLp=actx.createBiquadFilter(); dragLp.type='lowpass'; dragLp.frequency.value=520; dragLp.Q.value=1.1;
+    dragGain=actx.createGain(); dragGain.gain.value=0;
+    ws.connect(dragLp).connect(dragGain).connect(actx.destination); ws.start();
+  }
+  function drive(v){ if(!soundOn||!actx)return;
+    dragGain.gain.setTargetAtTime(v*0.045,actx.currentTime,0.06);
+    dragLp.frequency.setTargetAtTime(440+v*420,actx.currentTime,0.06); }   // 速いほど少し明るいがこもったまま
+  // 水滴が落ちきる音（サイン波を上に短くベンド＝本物の水音）
+  function drip(){ if(!soundOn||!actx)return; const now=actx.currentTime; if(now-lastDrip<0.11)return; lastDrip=now;
+    const o=actx.createOscillator(); o.type='sine'; const g=actx.createGain();
+    const f0=rnd(620,980); o.frequency.setValueAtTime(f0*0.6,now); o.frequency.exponentialRampToValueAtTime(f0,now+0.035);
+    g.gain.setValueAtTime(0.0001,now); g.gain.exponentialRampToValueAtTime(rnd(0.05,0.09),now+0.006); g.gain.exponentialRampToValueAtTime(0.0001,now+rnd(0.14,0.22));
+    const lp=actx.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=2200;
+    o.connect(g).connect(lp).connect(actx.destination); o.start(now); o.stop(now+0.28); }
+  function exhale(){ if(!soundOn||!actx)return; const s=actx.createBufferSource(); const b=actx.createBuffer(1,actx.sampleRate,actx.sampleRate); const d=b.getChannelData(0);
+    for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1; s.buffer=b; const bp=actx.createBiquadFilter(); bp.type='bandpass'; bp.Q.value=1.2; const g=actx.createGain(); const now=actx.currentTime;
+    bp.frequency.setValueAtTime(300,now); bp.frequency.linearRampToValueAtTime(760,now+0.35); bp.frequency.linearRampToValueAtTime(240,now+1.0);
+    g.gain.setValueAtTime(0,now); g.gain.linearRampToValueAtTime(0.12,now+0.15); g.gain.linearRampToValueAtTime(0,now+1.0); s.connect(bp).connect(g).connect(actx.destination); s.start(now); s.stop(now+1.05); }
+  document.getElementById('sound').addEventListener('click',()=>{ initAudio(); soundOn=!soundOn; const sb=document.getElementById('sound'); sb.classList.toggle('on',soundOn); sb.textContent=soundOn?'🔊 音 ON':'🔇 音 OFF';
+    if(actx&&actx.state==='suspended')actx.resume(); if(rainGain) rainGain.gain.setTargetAtTime(soundOn?0.06:0,actx.currentTime,0.4); });
+
+  let rateUI=0.30; document.getElementById('rate').addEventListener('input',e=>rateUI=e.target.value/100);
+
+  // UI起動
+  const hintEl=document.getElementById('hint'),bar=document.getElementById('bar'),gate=document.getElementById('gate');
+  let hintShown=false,startedFlag=false;
+  function hideHint(){ hintShown=true; hintEl.classList.remove('show'); }
+  function started(){ if(startedFlag)return; startedFlag=true; gate.style.opacity='0'; setTimeout(()=>gate.style.display='none',800);
+    bar.classList.add('show'); setTimeout(()=>{ if(!hintShown)hintEl.classList.add('show'); },500); }
+  gate.addEventListener('pointerdown',e=>{ started(); const p=pos(e); px=p.x;py=p.y; downX=p.x;downY=p.y; moved=0; wiping=true;
+    clearTimeout(holdTimer); holdTimer=setTimeout(()=>{ if(moved<12){ breathHold=true; wiping=false; breathX=px; breathY=py; } },340); });
+
+  // ================= ループ =================
+  let last=performance.now();
+  function frame(now){
+    const dt=Math.min(0.05,(now-last)/1000); last=now; const t=now/1000;
+    const add=rateUI*0.5*dt; const dry=1-dt*0.55; for(let i=0;i<fog.length;i++){ let v=fog[i]+add*(0.6+0.4*edge[i]); fog[i]=v>1?1:v; if(wet[i]>0){ wet[i]*=dry; if(wet[i]<0.004) wet[i]=0; } }
+    if(breathHold){ const R=Math.min(W,H)*0.40,cx=breathX/CELL,cy=breathY/CELL,rr=R/CELL,rr2=rr*rr;
+      const gy0=Math.max(0,(cy-rr)|0),gy1=Math.min(gh-1,(cy+rr)|0),gx0=Math.max(0,(cx-rr)|0),gx1=Math.min(gw-1,(cx+rr)|0);
+      for(let gy=gy0;gy<=gy1;gy++)for(let gx=gx0;gx<=gx1;gx++){ const dx=gx-cx,dy=gy-cy,d2=dx*dx+dy*dy; if(d2>rr2)continue; const i=gy*gw+gx; fog[i]=Math.min(1,fog[i]+(1-d2/rr2)*2.6*dt); }
+      if(mode===0 && Math.random()<0.22) addDrop(breathX+rnd(-30,30),breathY+rnd(-20,20),rnd(3,5),false);
+      if(soundOn && (t-lastExhale)>0.95){ lastExhale=t; exhale(); } }
+    if(mode===0 && Math.random()<0.02){ const gx=(Math.random()*gw)|0,gy=(Math.random()*gh*0.5)|0; if(fog[gy*gw+gx]>0.5) addDrop(gx*CELL,gy*CELL,rnd(3,5),false); }
+
+    // 滴の物理（重力控えめ＋横ゆらぎ＋摩擦＋ピン留め）
+    for(let k=runDrops.length-1;k>=0;k--){ const d=runDrops[k];
+      if(d.wait>0){ d.wait-=dt; }
+      else { d.vx=(d.vx+(Math.random()-0.5)*26*dt)*0.92; d.vy=(d.vy+42*dt)*0.985;
+        d.x+=d.vx*dt; d.y+=d.vy*dt; d.stretch=Math.min(0.5,d.vy/300); d.r+=dt*0.30;
+        if(d.vy>10 && Math.random()<0.012){ d.vy=0; d.vx=0; d.wait=1e9; d.stretch=0; }  // 表面張力で止まる
+        if(d.vy>8) clearAt(d.x,d.y,0.5,Math.max(3,d.r*0.9)); }                           // 丸く濡れた筋を残す
+      if(d.y>H+16){ if(d.run && d.vy>60 && Math.random()<0.6) drip(); runDrops.splice(k,1); }
+    }
+    const n=Math.min(runDrops.length,MAXD);
+    for(let k=0;k<n;k++){ const d=runDrops[k]; dropArr[k*4]=d.x*DPR; dropArr[k*4+1]=canvas.height-d.y*DPR; dropArr[k*4+2]=d.r*DPR; dropArr[k*4+3]=d.stretch; }
+
+    for(let i=0,p=0;i<fog.length;i++,p+=2){ fogBytes[p]=(fog[i]*255)|0; fogBytes[p+1]=(wet[i]*255)|0; }
+    gl.bindTexture(gl.TEXTURE_2D,fogTex); gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gw,gh,gl.RG,gl.UNSIGNED_BYTE,fogBytes);
+
+    if(nextScene>=0){ fade+=dt*0.7; if(fade>=1){ scene=nextScene; nextScene=-1; fade=0; } }
+
+    // パス1：景色→FBO
+    gl.bindFramebuffer(gl.FRAMEBUFFER,sceneFbo); gl.viewport(0,0,sw,sh); gl.useProgram(progScene);
+    gl.uniform2f(uS.res,sw,sh); gl.uniform1f(uS.time,t);
+    gl.uniform1i(uS.a,scene); gl.uniform1i(uS.b,nextScene>=0?nextScene:scene); gl.uniform1f(uS.fade,nextScene>=0?fade:0);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.bindTexture(gl.TEXTURE_2D,sceneTex); gl.generateMipmap(gl.TEXTURE_2D);
+
+    // パス2：ガラス→画面
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.viewport(0,0,canvas.width,canvas.height); gl.useProgram(progGlass);
+    gl.uniform2f(uG.res,canvas.width,canvas.height); gl.uniform1f(uG.time,t);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D,sceneTex); gl.uniform1i(uG.scene,0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,fogTex); gl.uniform1i(uG.fog,1);
+    gl.uniform4fv(uG.drops,dropArr); gl.uniform1i(uG.count,n); gl.uniform1f(uG.mode,mode); gl.uniform2f(uG.ftex,1/gw,1/gh);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+
+    requestAnimationFrame(frame);
+  }
+  window.addEventListener('resize',()=>{ clearTimeout(window.__rz); window.__rz=setTimeout(resize,180); });
+  resize(); requestAnimationFrame(frame);
+})();
+</script>
+<script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){});});}</script>
+</body>
+</html>
